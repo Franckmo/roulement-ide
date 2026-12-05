@@ -223,7 +223,70 @@ function name(id){return st().find(n=>n.id===id)?.name||'—'}
 function tab(v){state.view=v;document.querySelectorAll('.tab').forEach(b=>b.classList.toggle('active',b.dataset.view===v));render()}
 function button(txt,cb,cl='btn'){let b=el('button',txt);b.className=cl;b.addEventListener('click',cb);return b}const html=(s)=>{const d=document.createElement('div');d.innerHTML=s;return d};function render(){state.selected=state.selected||`${state.year}-01-04`;$('#count').textContent=st().length;let v=$('#view');v.innerHTML='';if(state.view==='week')renderWeek(v);if(state.view==='year'){renderYear(v);renderAnnualCounters(v)}if(state.view==='cycle')renderCycle(v);if(state.view==='leave')renderLeave(v);if(state.view==='settings')renderSettings(v);let flags=audit(`${state.year}-01-01`,`${state.year}-12-31`);$('#alertCount').textContent=flags.length;$('#alertCount').title='Couverture, repos et quotas : le nombre d’alertes peut inclure plusieurs alertes par jour.';persist()}
 function addHeader(v,title,desc){v.append(html(`<div class="panel"><h2>${title}</h2><div class="muted tiny">${desc}</div></div>`))}
-function renderWeek(v){let start=monday(state.selected),end=plus(start,6);let p=html(`<section class="panel"><div class="toolbar"><button class="btn" id="prev">← Semaine</button><button class="btn" id="next">Semaine →</button><span class="badge">${pretty(start)} au ${pretty(end)}</span><input type="date" id="go" value="${state.selected}"></div><div class="tablewrap"><table><thead><tr><th>Poste</th>${Array.from({length:7},(_,i)=>`<th>${WEEK[i]}<div class="tiny">${plus(start,i).slice(5)}</div></th>`).join('')}</tr></thead><tbody>${ROLES.map(r=>`<tr><th><span class="pill ${r}">${roleNames[r]}</span><div class="tiny">${state.shifts[r].start}–${state.shifts[r].end}</div></th>${Array.from({length:7},(_,i)=>{let d=plus(start,i),a=assignment(d,r);return `<td class="${i>4?'weekend':''} ${!a.id?'flag':''}"><button class="btn sm" data-edit="${d}|${r}" title="Modifier la personne affectée">${a.id?esc(name(a.id)):'⚠ À couvrir'}</button>${a.absent?`<div class="tiny">${esc(a.leave.type)}</div>`:''}</td>`}).join('')}</tr>`).join('')}</tbody></table></div><div id="weekAudit"></div></section>`);v.append(p);p.querySelector('#prev').onclick=()=>{state.selected=plus(start,-7);render()};p.querySelector('#next').onclick=()=>{state.selected=plus(start,7);render()};p.querySelector('#go').onchange=e=>{if(e.target.value){state.selected=e.target.value;render()}};p.querySelectorAll('[data-edit]').forEach(b=>b.onclick=()=>editSlot(...b.dataset.edit.split('|'),'real'));let items=audit(start,end);p.querySelector('#weekAudit').innerHTML=items.length?`<h3>Alertes à examiner (${items.length})</h3>${items.map(a=>`<div class="alert">${a.date} · ${a.type} : ${esc(a.txt)}</div>`).join('')}`:'<div class="alert success">Aucune alerte détectée par les contrôles de cette vue.</div>';let sub=html(`<section class="panel"><h2>Compteurs de la semaine</h2><div class="tablewrap"><table><thead><tr><th>Infirmière</th><th>Heures affectées</th><th>Week-end</th><th>Congés</th></tr></thead><tbody>${st().map(n=>{let total=0;for(let i=0;i<7;i++)total+=workFor(plus(start,i),n.id).reduce((a,x)=>a+x.min,0);return `<tr><td>${esc(n.name)}</td><td>${fmt(total)}</td><td>${workFor(plus(start,5),n.id).length||workFor(plus(start,6),n.id).length?'Travaillé':'Repos'}</td><td>${Array.from({length:7},(_,i)=>leaveFor(plus(start,i),n.id)?1:0).reduce((a,b)=>a+b,0)} j</td></tr>`}).join('')}</tbody></table></div></section>`);v.append(sub)}
+function renderWeek(v) {
+  const start=monday(state.selected), end=plus(start,6);
+  const staff=st(), staffIds=new Set(staff.map(person=>person.id));
+  const days=calendarDays(start,end).map((s,d)=>({
+    s, day:WEEK[d], weekend:d>=5, slots:assignments(s)
+  }));
+
+  function shiftLabel(s,r,label,editable=true) {
+    const {start,end}=state.shifts[r];
+    const hours=esc(start+'–'+end);
+    const description=esc(label+' · '+roleNames[r]+' · '+start+'–'+end);
+    return editable
+      ? `<button class="btn pill ${r}" data-edit="${slot(s,r)}" title="${roleNames[r]}" aria-label="${description}">${hours}</button>`
+      : `<span class="pill ${r}" title="${roleNames[r]}">${hours} · ${roleNames[r]}</span>`;
+  }
+
+  const rows=staff.map(person=>`<tr><th scope="row">${esc(person.name)}</th>
+    ${days.map(({s,slots,weekend})=>{
+      const leave=leaveFor(s,person.id);
+      const shifts=slots.filter(x=>x.id===person.id).map(x=>shiftLabel(s,x.role,person.name));
+      if (leave) shifts.push(`<span class="muted">${esc(leave.type)}</span>`);
+      else if (state.extra.some(ex=>ex.date===s && ex.id===person.id)) {
+        shifts.push(shiftLabel(s,'X',person.name,false));
+      }
+      return `<td class="${weekend?'weekend':''}">${shifts.join(' ')||'<span class="muted">—</span>'}</td>`;
+    }).join('')}
+  </tr>`).join('');
+
+  const vacancies=days.map(({slots})=>slots.filter(x=>!staffIds.has(x.id)));
+  const vacantRow=vacancies.some(slots=>slots.length)?`<tr><th scope="row">Postes à couvrir</th>
+    ${vacancies.map((slots,d)=>`<td class="${slots.length?'flag':days[d].weekend?'weekend':''}">
+      ${slots.map(x=>shiftLabel(days[d].s,x.role,'Poste à couvrir')).join(' ')||'<span class="muted">—</span>'}
+    </td>`).join('')}
+  </tr>`:'';
+
+  const p=html(`<section class="panel">
+    <div class="toolbar"><button class="btn" id="prev">← Semaine</button><button class="btn" id="next">Semaine →</button><span class="badge">${pretty(start)} au ${pretty(end)}</span><input type="date" id="go" aria-label="Aller à la date" value="${state.selected}"></div>
+    <div class="tablewrap"><table aria-label="Planning semaine"><thead><tr><th scope="col">Infirmière</th>
+      ${days.map(({s,day,weekend})=>`<th scope="col" class="${weekend?'weekend':''}">${day}<div class="tiny">${s.slice(8)}/${s.slice(5,7)}</div></th>`).join('')}
+    </tr></thead><tbody>${rows}${vacantRow}</tbody></table></div>
+    <div id="weekAudit"></div>
+  </section>`);
+  v.append(p);
+  p.querySelector('#prev').onclick=()=>{state.selected=plus(start,-7);render()};
+  p.querySelector('#next').onclick=()=>{state.selected=plus(start,7);render()};
+  p.querySelector('#go').onchange=e=>{if(e.target.value){state.selected=e.target.value;render()}};
+  p.querySelectorAll('[data-edit]').forEach(button=>button.onclick=()=>{
+    editSlot(...button.dataset.edit.split('|'),'real');
+  });
+
+  const items=audit(start,end);
+  p.querySelector('#weekAudit').innerHTML=items.length
+    ? `<h3>Alertes à examiner (${items.length})</h3>${items.map(a=>`<div class="alert">${a.date} · ${a.type} : ${esc(a.txt)}</div>`).join('')}`
+    : '<div class="alert success">Aucune alerte détectée par les contrôles de cette vue.</div>';
+
+  const counters=staff.map(person=>{
+    const work=days.map(({s})=>workFor(s,person.id));
+    const total=work.flat().reduce((sum,shift)=>sum+shift.min,0);
+    const weekend=work.slice(5).some(shifts=>shifts.length);
+    const leaves=days.filter(({s})=>leaveFor(s,person.id)).length;
+    return `<tr><td>${esc(person.name)}</td><td>${fmt(total)}</td><td>${weekend?'Travaillé':'Repos'}</td><td>${leaves} j</td></tr>`;
+  }).join('');
+  v.append(html(`<section class="panel"><h2>Compteurs de la semaine</h2><div class="tablewrap"><table><thead><tr><th>Infirmière</th><th>Heures affectées</th><th>Week-end</th><th>Congés</th></tr></thead><tbody>${counters}</tbody></table></div></section>`));
+}
 function renderYear(v){let controls=html(`<section class="panel"><div class="toolbar"><div class="field"><label>Année</label><input type="number" min="2025" max="2050" value="${state.year}" id="yearInput"></div><span class="muted">Vert : couverture complète · Orange : au moins une alerte de couverture · Contour violet : congé</span></div><div class="months" id="months"></div></section>`);v.append(controls);controls.querySelector('#yearInput').onchange=e=>{if(e.target.value&&e.target.validity.valid){state.year=Number(e.target.value);render()}};let all=controls.querySelector('#months');for(let m=0;m<12;m++){let first=new Date(state.year,m,1),days=new Date(state.year,m+1,0).getDate(),blank=(first.getDay()+6)%7,month=html(`<div class="month"><h3>${first.toLocaleDateString('fr-FR',{month:'long',year:'numeric'})}</h3><div class="monthgrid">${WEEK.map(w=>`<small>${w.slice(0,1)}</small>`).join('')}${Array.from({length:blank},()=>'<span class="daymark blank">.</span>').join('')}${Array.from({length:days},(_,i)=>{let s=iso(new Date(state.year,m,i+1)),a=validateDay(s).length>0,leave=state.leaves.some(l=>s>=l.from&&s<=l.to);return `<button class="daymark ${a?'issue':''} ${leave?'leave':''}" data-date="${s}" title="${s}${a?' — affectation(s) manquante(s)':''}">${i+1}</button>`}).join('')}</div></div>`);all.append(month)}all.querySelectorAll('[data-date]').forEach(b=>b.onclick=()=>{state.selected=b.dataset.date;tab('week')});v.append(html('<div class="panel note">La vue annuelle signale ici les postes non couverts et les congés. Les autres alertes (repos, heures et week-ends) sont consultables dans la vue semaine et les règles de contrôle.</div>'))}
 function renderAnnualCounters(v) {
   const year=state.year;
